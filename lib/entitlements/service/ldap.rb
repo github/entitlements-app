@@ -8,6 +8,8 @@ module Entitlements
       include ::Contracts::Core
       C = ::Contracts
 
+      MAX_CONNECTION_ATTEMPTS = 3
+
       class ConnectionError < RuntimeError; end
       class DuplicateEntryError < RuntimeError; end
       class EntryError < RuntimeError; end
@@ -82,6 +84,8 @@ module Entitlements
         @person_dn_format = person_dn_format
         @known_existing_dns = {}
         @known_existing_dns_mutex = Mutex.new
+        @search_connections = {}
+        @search_connections_mutex = Mutex.new
       end
 
       # Read a single entry identified by its DN and return the value. Returns nil if
@@ -120,27 +124,33 @@ module Entitlements
         # be consistent no matter what. LDAP is case insensitive after all!
         downcased_attrs = attrs == "*" ? "*" : attrs.map { |a| a.downcase }
 
-        result = {}
-        search_succeeded = ldap.search(
-          base: base,
-          filter: filter,
-          attributes: downcased_attrs,
-          scope: scope,
-          return_result: false
-        ) do |entry|
-          result_key = index == :dn ? entry.dn : entry[index]
-          unless result_key
-            raise EntryError, "#{entry.dn} has no value for #{index.inspect}"
-          end
+        result = with_ldap_connection_retries do
+          with_search_connection do |connection|
+            entries = {}
+            search_succeeded = connection.search(
+              base: base,
+              filter: filter,
+              attributes: downcased_attrs,
+              scope: scope,
+              return_result: false
+            ) do |entry|
+              result_key = index == :dn ? entry.dn : entry[index]
+              unless result_key
+                raise EntryError, "#{entry.dn} has no value for #{index.inspect}"
+              end
 
-          if result.key?(result_key)
-            other_entry_dn = result[result_key].dn
-            raise DuplicateEntryError, "#{entry.dn} and #{other_entry_dn} have the same value of #{index} = #{result_key.inspect}"
-          end
+              if entries.key?(result_key)
+                other_entry_dn = entries[result_key].dn
+                raise DuplicateEntryError, "#{entry.dn} and #{other_entry_dn} have the same value of #{index} = #{result_key.inspect}"
+              end
 
-          result[result_key] = entry
+              entries[result_key] = entry
+            end
+            remember_existing_dn(base) if search_succeeded
+
+            entries
+          end
         end
-        remember_existing_dn(base) if search_succeeded
 
         Entitlements.logger.debug "Completed search: #{result.keys.size} result(s)"
 
@@ -248,29 +258,11 @@ module Entitlements
       # Returns a Net::LDAP object configured to connect and bind for each operation.
       Contract C::None => Net::LDAP
       def ldap
-        @ldap ||= begin
+        @ldap ||= with_ldap_connection_retries do
           uri = URI(addr)
 
           # Construct the object
           Entitlements.logger.debug "Creating connection to #{uri.host} port #{uri.port}"
-          ldap_options = {
-            host: uri.host,
-            port: uri.port,
-            auth: { method: :simple, username: binddn, password: bindpw }
-          }
-          if uri.scheme == "ldaps"
-            ldap_options[:encryption] = {
-              method: :simple_tls,
-              tls_options: {
-                verify_mode: @disable_ssl_verification ? OpenSSL::SSL::VERIFY_NONE : OpenSSL::SSL::VERIFY_PEER
-              }
-            }
-          end
-
-          if @ca_file && ldap_options[:encryption].key?(:tls_options)
-            ldap_options[:encryption][:tls_options][:ca_file] = @ca_file
-          end
-
           ldap_object = Net::LDAP.new(ldap_options)
           raise WTFError, "FATAL: can't create LDAP connection object" if ldap_object.nil?
 
@@ -286,6 +278,112 @@ module Entitlements
 
           # Return the object itself
           ldap_object
+        end
+      end
+
+      def ldap_options
+        uri = URI(addr)
+        options = {
+          host: uri.host,
+          port: uri.port,
+          auth: { method: :simple, username: binddn, password: bindpw }
+        }
+        if uri.scheme == "ldaps"
+          options[:encryption] = {
+            method: :simple_tls,
+            tls_options: {
+              verify_mode: @disable_ssl_verification ? OpenSSL::SSL::VERIFY_NONE : OpenSSL::SSL::VERIFY_PEER
+            }
+          }
+        end
+
+        if @ca_file && options[:encryption].key?(:tls_options)
+          options[:encryption][:tls_options][:ca_file] = @ca_file
+        end
+
+        options
+      end
+
+      # Searches reuse one bound connection per thread instead of connecting and binding each time.
+      def with_search_connection
+        reused = @search_connections_mutex.synchronize { @search_connections.key?(Thread.current) }
+        yield search_connection
+      rescue SystemCallError, IOError, OpenSSL::SSL::SSLError, Net::LDAP::Error
+        close_search_connection
+        # The server may have dropped an idle connection, so retry once on a new one.
+        reused ? retry : raise
+      end
+
+      def search_connection
+        existing = @search_connections_mutex.synchronize { @search_connections[Thread.current] }
+        return existing.first if existing
+
+        options = ldap_options
+        Entitlements.logger.debug "Creating connection to #{options[:host]} port #{options[:port]}"
+        connection = Net::LDAP::Connection.new(host: options[:host], port: options[:port], encryption: options[:encryption])
+        Entitlements.logger.debug "Binding with user #{binddn.inspect} with simple password authentication"
+        begin
+          result = connection.bind(options[:auth])
+        rescue StandardError
+          close_connection(connection)
+          raise
+        end
+        unless result.result_code == Net::LDAP::ResultCodeSuccess
+          close_connection(connection)
+          message = Net::LDAP.result2string(result.result_code)
+          Entitlements.logger.fatal message
+          raise ConnectionError, "FATAL: #{message}"
+        end
+        Entitlements.logger.debug "Successfully authenticated to #{options[:host]} port #{options[:port]}"
+
+        ldap_object = Net::LDAP.new(options)
+        ldap_object.connection = connection
+        @search_connections_mutex.synchronize { @search_connections[Thread.current] = [ldap_object, connection] }
+        ldap_object
+      end
+
+      def close_search_connection
+        _, connection = @search_connections_mutex.synchronize { @search_connections.delete(Thread.current) }
+        close_connection(connection)
+      end
+
+      def close_connection(connection)
+        connection&.close
+      rescue IOError, SystemCallError, OpenSSL::SSL::SSLError
+        nil
+      end
+
+      def with_ldap_connection_retries
+        attempts = 0
+        begin
+          attempts += 1
+          yield
+        rescue SystemCallError, Net::LDAP::Error => error
+          raise unless retryable_connection_error?(error)
+
+          uri = URI(addr)
+          if attempts >= MAX_CONNECTION_ATTEMPTS
+            Entitlements.logger.error "LDAP connection to #{uri.host}:#{uri.port} failed after #{attempts} attempts: #{error.class}: #{error.message}"
+            raise
+          end
+
+          Entitlements.logger.warn "LDAP connection to #{uri.host}:#{uri.port} failed (attempt #{attempts} of #{MAX_CONNECTION_ATTEMPTS}): #{error.class}: #{error.message}. Retrying in #{attempts}s."
+          sleep attempts
+          retry
+        end
+      end
+
+      # net-ldap turns single-host connection-setup failures (DNS, connect/TLS timeouts,
+      # unreachable host) into a bare Net::LDAP::Error with no cause, and the messages vary
+      # by libc. Operation errors are subclasses. Errno cases can hit mid-request; that's
+      # fine only because this never wraps writes.
+      def retryable_connection_error?(error)
+        case error
+        when Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::EPIPE, Errno::ETIMEDOUT
+          true
+        when Net::LDAP::Error
+          error.instance_of?(Net::LDAP::Error) &&
+            !error.message.match?(/certificate verify failed|does not match the server certificate/)
         end
       end
 
