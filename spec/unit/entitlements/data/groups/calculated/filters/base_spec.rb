@@ -97,5 +97,14 @@ describe Entitlements::Data::Groups::Calculated::Filters::Base do
         RuntimeError, %r{Error: Could not find a configuration for .+/pizza_teams/non-existing-team}
       )
     end
+
+    it "downcases each member's uid once across calls" do
+      person = people_obj.read("blackmanx")
+      expect(person).to receive(:uid).once.and_call_original
+
+      described_class.new(filter: :none).send(:reject_gated_members!, Set.new([person]), Set.new)
+      result = described_class.new(filter: %w[ragamuffin]).send(:reject_gated_members!, Set.new([person]), Set.new(%w[blackmanx]))
+      expect(result).to eq(Set.new)
+    end
   end
 end

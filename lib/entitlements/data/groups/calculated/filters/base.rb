@@ -106,8 +106,10 @@ module Entitlements
             # Returns the same Set.
             Contract C::SetOf[Entitlements::Models::Person], C::Or[Set, Array] => C::SetOf[Entitlements::Models::Person]
             def reject_gated_members!(members, gated_uids)
+              uids = downcased_uids
+
               if filter == :none
-                members.reject! { |member| gated_uids.include?(member.uid.downcase) }
+                members.reject! { |member| gated_uids.include?(uids[member] ||= member.uid.downcase) }
                 return members
               end
 
@@ -116,12 +118,21 @@ module Entitlements
               group_uids = {}
 
               members.reject! do |member|
-                uid = member.uid.downcase
+                uid = (uids[member] ||= member.uid.downcase)
                 next false unless gated_uids.include?(uid)
                 next false if usernames.include?(uid)
                 group_refs.none? { |group_ref| (group_uids[group_ref] ||= named_group_uids(group_ref)).include?(uid) }
               end
               members
+            end
+
+            # Helper method: Get the run-wide cache of each person's downcased uid, so that a uid is
+            # downcased once per run rather than once per group and filter. Kept in Entitlements.cache.
+            #
+            # Returns a Hash of Entitlements::Models::Person => String, compared by identity.
+            Contract C::None => Hash
+            def downcased_uids
+              Entitlements.cache[:downcased_uids] ||= {}.compare_by_identity
             end
           end
         end
