@@ -38,6 +38,13 @@ describe Entitlements::Extras::LDAPGroup::Filters::MemberOfLDAPGroup do
         expect(subject.filtered?(person)).to eq(false)
       end
     end
+
+    describe "reject_filtered!" do
+      it "removes the users in the group" do
+        members = Set.new(%w[chartreux dwelf BlackManx].map { |uid| people_obj.read(uid) })
+        expect(subject.reject_filtered!(members)).to eq(Set.new([people_obj.read("BlackManx")]))
+      end
+    end
   end
 
   context "with a matching per-username filter" do

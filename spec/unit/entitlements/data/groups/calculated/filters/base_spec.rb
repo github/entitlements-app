@@ -72,4 +72,39 @@ describe Entitlements::Data::Groups::Calculated::Filters::Base do
       expect(subject.send(:member_of_filter?, person)).to eq(true)
     end
   end
+
+  describe "#reject_gated_members!" do
+    let(:members) { Set.new(%w[blackmanx russianblue peterbald ragamuffin].map { |uid| people_obj.read(uid) }) }
+
+    it "removes every gated member for a :none filter" do
+      subject = described_class.new(filter: :none)
+      result = subject.send(:reject_gated_members!, members, Set.new(%w[blackmanx peterbald]))
+      expect(result).to eq(Set.new(%w[russianblue ragamuffin].map { |uid| people_obj.read(uid) }))
+    end
+
+    it "removes gated members who match no username or group" do
+      subject = described_class.new(filter: %w[BLACKMANX pizza_teams/from_username2])
+      result = subject.send(:reject_gated_members!, members, Set.new(%w[blackmanx russianblue peterbald]))
+      expect(result).to eq(Set.new(%w[blackmanx russianblue ragamuffin].map { |uid| people_obj.read(uid) }))
+    end
+
+    it "only looks up a group when a gated member needs it" do
+      subject = described_class.new(filter: %w[BLACKMANX ragamuffin pizza_teams/non-existing-team])
+      result = subject.send(:reject_gated_members!, members, Set.new(%w[blackmanx ragamuffin]))
+      expect(result.size).to eq(4)
+
+      expect { subject.send(:reject_gated_members!, members, Set.new(%w[peterbald])) }.to raise_error(
+        RuntimeError, %r{Error: Could not find a configuration for .+/pizza_teams/non-existing-team}
+      )
+    end
+
+    it "downcases each member's uid once across calls" do
+      person = people_obj.read("blackmanx")
+      expect(person).to receive(:uid).once.and_call_original
+
+      described_class.new(filter: :none).send(:reject_gated_members!, Set.new([person]), Set.new)
+      result = described_class.new(filter: %w[ragamuffin]).send(:reject_gated_members!, Set.new([person]), Set.new(%w[blackmanx]))
+      expect(result).to eq(Set.new)
+    end
+  end
 end

@@ -49,6 +49,20 @@ describe Entitlements::Data::Groups::Calculated::Filters::MemberOfGroup do
         expect(subject.filtered?(person)).to eq(false)
       end
     end
+
+    describe "reject_filtered!" do
+      it "removes the users in the group" do
+        allow(mygroup_obj).to receive(:members).and_return(groupdef)
+        allow(mygroup_obj).to receive(:modified_members).and_return(groupdef)
+        members = Set.new(%w[chartreux dwelf BlackManx].map { |uid| people_obj.read(uid) })
+        expect(subject.reject_filtered!(members)).to eq(Set.new([people_obj.read("BlackManx")]))
+      end
+
+      it "does not look up the group for an empty set" do
+        expect(Entitlements::Data::Groups::Calculated::Rules::Group).not_to receive(:matches)
+        expect(subject.reject_filtered!(Set.new)).to eq(Set.new)
+      end
+    end
   end
 
   context "with a matching per-username filter" do

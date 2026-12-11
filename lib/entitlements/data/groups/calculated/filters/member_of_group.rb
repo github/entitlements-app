@@ -24,6 +24,18 @@ module Entitlements
               return true if filter == :none
               !member_of_filter?(member)
             end
+
+            # Remove from a set, in place, every member that `filtered?` would return true for. Gives the
+            # same answer as calling `filtered?` on each member, but is much faster for large sets.
+            #
+            # members - Set of Entitlements::Models::Person objects (modified in place)
+            #
+            # Returns the same Set.
+            Contract C::SetOf[Entitlements::Models::Person] => C::SetOf[Entitlements::Models::Person]
+            def reject_filtered!(members)
+              return members if filter == :all || members.empty?
+              reject_gated_members!(members, named_group_uids(config.fetch("group")))
+            end
           end
         end
       end
