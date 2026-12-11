@@ -60,7 +60,7 @@ jobs:
         ruby: [ '3.1.2', '3.2.2', '3.3.0', '3.3.1' ]
 
     steps:
-      - uses: ruby/setup-ruby@32110d4e311bd8996b2a82bf2a43b714ccc91777 # pin@v1.221.0
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # pin@v1.348.0
         with:
           bundler-cache: true
           ruby-version: ${{ matrix.ruby }}
