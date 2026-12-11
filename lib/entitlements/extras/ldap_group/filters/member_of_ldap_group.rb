@@ -24,6 +24,18 @@ module Entitlements
             !member_of_filter?(member)
           end
 
+          # Remove from a set, in place, every member that `filtered?` would return true for. Gives the
+          # same answer as calling `filtered?` on each member, but is much faster for large sets.
+          #
+          # members - Set of Entitlements::Models::Person objects (modified in place)
+          #
+          # Returns the same Set.
+          Contract C::SetOf[Entitlements::Models::Person] => C::SetOf[Entitlements::Models::Person]
+          def reject_filtered!(members)
+            return members if filter == :all || members.empty?
+            reject_gated_members!(members, ldap_group_uids(config.fetch("ldap_group")))
+          end
+
           # Helper method: Determine if the person is a member of an LDAP group that exists in
           # the directory but is not managed by entitlements.
           #
@@ -33,6 +45,20 @@ module Entitlements
           # Returns true if a member of the group, false otherwise.
           Contract Entitlements::Models::Person, String => C::Bool
           def member_of_ldap_group?(member, group_dn)
+            ldap_group_uids(group_dn).include?(member.uid.downcase)
+          end
+
+          private
+
+          # Helper method: Get the downcased uids of the members of an LDAP group that exists in
+          # the directory but is not managed by entitlements. A group that is not found has no
+          # members. The answer is cached in Entitlements.cache.
+          #
+          # group_dn - LDAP distinguished name of the group
+          #
+          # Returns an Array of downcased uids.
+          Contract String => Array
+          def ldap_group_uids(group_dn)
             Entitlements.cache[:member_of_ldap_group] ||= {}
             Entitlements.cache[:member_of_ldap_group][group_dn] ||= begin
               member_set = Entitlements::Extras::LDAPGroup::Rules::LDAPGroup.matches(value: group_dn)
@@ -40,8 +66,6 @@ module Entitlements
             rescue Entitlements::Data::Groups::GroupNotFoundError
               []
             end
-
-            Entitlements.cache[:member_of_ldap_group][group_dn].include?(member.uid.downcase)
           end
         end
       end

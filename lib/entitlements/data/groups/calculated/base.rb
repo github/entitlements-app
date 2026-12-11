@@ -123,7 +123,7 @@ module Entitlements
                 unless filter_cfg[:config]["excluded_paths"].nil?
                   # if the filename is not in any of the excluded paths, filter it
                   unless filter_cfg[:config]["excluded_paths"].any? { |excluded_path| filename.include?(excluded_path) }
-                    result.reject! { |member| obj.filtered?(member) }
+                    apply_filter!(result, obj)
                   end
                 end
 
@@ -131,13 +131,13 @@ module Entitlements
                 unless filter_cfg[:config]["included_paths"].nil?
                   # if the filename is in any of the included paths, filter it
                   if filter_cfg[:config]["included_paths"].any? { |included_path| filename.include?(included_path) }
-                    result.reject! { |member| obj.filtered?(member) }
+                    apply_filter!(result, obj)
                   end
                 end
 
                 # if neither included_paths nor excluded_paths are set, filter normally
                 if filter_cfg[:config]["included_paths"].nil? and filter_cfg[:config]["excluded_paths"].nil?
-                  result.reject! { |member| obj.filtered?(member) }
+                  apply_filter!(result, obj)
                 end
               end
               result
@@ -203,6 +203,23 @@ module Entitlements
             end
 
             result
+          end
+
+          # Remove the members that a filter matches from a set, in place. Uses the filter's `reject_filtered!`
+          # if it has one, which checks the whole set at once, and otherwise calls `filtered?` for each member.
+          #
+          # result - Set of Entitlements::Models::Person objects (modified in place)
+          # obj    - Filter object
+          #
+          # Returns nothing.
+          Contract C::SetOf[Entitlements::Models::Person], C::Any => nil
+          def apply_filter!(result, obj)
+            if obj.respond_to?(:reject_filtered!)
+              obj.reject_filtered!(result)
+            else
+              result.reject! { |member| obj.filtered?(member) }
+            end
+            nil
           end
 
           # Determine if an entry is expired or not. Return true if expired, false if not.

@@ -35,6 +35,22 @@ describe Entitlements::Data::Groups::Calculated::Base do
 
       expect(obj.filtered_members).to eq(Set.new([blackmanx]))
     end
+
+    it "uses reject_filtered! when the filter has it" do
+      setup_default_filters
+      russianblue = people_obj.read["russianblue"]
+      blackmanx = people_obj.read["blackmanx"]
+
+      dummy_prehires = instance_double(Entitlements::Data::Groups::Calculated::Filters::MemberOfGroup)
+      expect(Entitlements::Data::Groups::Calculated::Filters::MemberOfGroup).to receive(:new).and_return(dummy_prehires)
+      expect(dummy_prehires).to receive(:reject_filtered!) { |members| members.delete(russianblue) }
+
+      dummy_lockout = instance_double(Entitlements::Extras::LDAPGroup::Filters::MemberOfLDAPGroup)
+      expect(Entitlements::Extras::LDAPGroup::Filters::MemberOfLDAPGroup).to receive(:new).and_return(dummy_lockout)
+      expect(dummy_lockout).to receive(:reject_filtered!) { |members| members }
+
+      expect(obj.filtered_members).to eq(Set.new([blackmanx]))
+    end
   end
 
   describe "#advanced_filters - included_paths" do

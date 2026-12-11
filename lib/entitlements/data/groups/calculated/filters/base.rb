@@ -75,6 +75,17 @@ module Entitlements
             # Returns true if a member of the group, false otherwise.
             Contract Entitlements::Models::Person, String => C::Bool
             def member_of_named_group?(member, group_ref)
+              named_group_uids(group_ref).include?(member.uid.downcase)
+            end
+
+            # Helper method: Get the downcased uids of the members of a group named in entitlements style.
+            # The answer is cached in Entitlements.cache.
+            #
+            # group_ref - A string with a reference to a group to look up
+            #
+            # Returns a Set of downcased uids.
+            Contract String => Set
+            def named_group_uids(group_ref)
               Entitlements.cache[:member_of_named_group] ||= {}
               Entitlements.cache[:member_of_named_group][group_ref] ||= begin
                 member_set = Entitlements::Data::Groups::Calculated::Rules::Group.matches(
@@ -82,8 +93,35 @@ module Entitlements
                 )
                 member_set.map { |person| person.uid.downcase }.to_set
               end
+            end
 
-              Entitlements.cache[:member_of_named_group][group_ref].include?(member.uid.downcase)
+            # Helper method: Remove from a set, in place, every member that `filtered?` would return true for.
+            # Makes the same checks in the same order as `filtered?` and `member_of_filter?`, and still only looks
+            # up a group from the filter when a member needs it, but looks up each group once per call rather
+            # than once per member.
+            #
+            # members    - Set of Entitlements::Models::Person objects (modified in place)
+            # gated_uids - Set or Array of downcased uids in the group that the filter applies to
+            #
+            # Returns the same Set.
+            Contract C::SetOf[Entitlements::Models::Person], C::Or[Set, Array] => C::SetOf[Entitlements::Models::Person]
+            def reject_gated_members!(members, gated_uids)
+              if filter == :none
+                members.reject! { |member| gated_uids.include?(member.uid.downcase) }
+                return members
+              end
+
+              group_refs, usernames = filter.partition { |filter_val| filter_val =~ /\// }
+              usernames = usernames.map(&:downcase).to_set
+              group_uids = {}
+
+              members.reject! do |member|
+                uid = member.uid.downcase
+                next false unless gated_uids.include?(uid)
+                next false if usernames.include?(uid)
+                group_refs.none? { |group_ref| (group_uids[group_ref] ||= named_group_uids(group_ref)).include?(uid) }
+              end
+              members
             end
           end
         end
