@@ -41,15 +41,33 @@ describe Entitlements::Data::Groups::Calculated::Base do
       russianblue = people_obj.read["russianblue"]
       blackmanx = people_obj.read["blackmanx"]
 
-      dummy_prehires = instance_double(Entitlements::Data::Groups::Calculated::Filters::MemberOfGroup)
+      dummy_prehires = Entitlements::Data::Groups::Calculated::Filters::MemberOfGroup.new(filter: :none)
       expect(Entitlements::Data::Groups::Calculated::Filters::MemberOfGroup).to receive(:new).and_return(dummy_prehires)
       expect(dummy_prehires).to receive(:reject_filtered!) { |members| members.delete(russianblue) }
 
-      dummy_lockout = instance_double(Entitlements::Extras::LDAPGroup::Filters::MemberOfLDAPGroup)
+      dummy_lockout = Entitlements::Extras::LDAPGroup::Filters::MemberOfLDAPGroup.new(filter: :none)
       expect(Entitlements::Extras::LDAPGroup::Filters::MemberOfLDAPGroup).to receive(:new).and_return(dummy_lockout)
       expect(dummy_lockout).to receive(:reject_filtered!) { |members| members }
 
       expect(obj.filtered_members).to eq(Set.new([blackmanx]))
+    end
+
+    it "uses filtered? for a subclass that does not define its own reject_filtered!" do
+      setup_default_filters
+      russianblue = people_obj.read["russianblue"]
+      blackmanx = people_obj.read["blackmanx"]
+
+      subclass = Class.new(Entitlements::Data::Groups::Calculated::Filters::MemberOfGroup) do
+        def filtered?(member)
+          member.uid == "russianblue"
+        end
+      end
+      filter = subclass.new(filter: :none, config: { "group" => "internal/contractors" })
+      expect(filter).not_to receive(:reject_filtered!)
+
+      result = Set.new([russianblue, blackmanx])
+      obj.send(:apply_filter!, result, filter)
+      expect(result).to eq(Set.new([blackmanx]))
     end
   end
 
